@@ -113,6 +113,9 @@ type SharedBuffer struct {
 
 	// The Highlighter struct actually performs the highlighting
 	Highlighter *highlight.Highlighter
+	// Serializes background highlighting with rule changes and clearing matches.
+	highlightMu         sync.Mutex
+	highlightGeneration uint64
 	// SyntaxDef represents the syntax highlighting definition being used
 	// This stores the highlighting rules and filetype detection info
 	SyntaxDef *highlight.Def
@@ -189,11 +192,7 @@ func (b *SharedBuffer) MarkModified(start, end int) {
 	end = util.Clamp(end, 0, len(b.lines)-1)
 
 	if b.Settings["syntax"].(bool) && b.SyntaxDef != nil {
-		l := -1
-		for i := start; i <= end; i++ {
-			l = util.Max(b.Highlighter.ReHighlightStates(b, i), l)
-		}
-		b.Highlighter.HighlightMatches(b, start, l)
+		b.Highlighter.ReHighlight(b.LineArray, start, end)
 	}
 
 	for i := start; i <= end; i++ {
@@ -1005,19 +1004,39 @@ func (b *Buffer) UpdateRules() {
 	}
 
 	if b.SyntaxDef != nil {
-		b.Highlighter = highlight.NewHighlighter(b.SyntaxDef)
-		if b.Settings["syntax"].(bool) {
-			go func() {
-				b.Highlighter.HighlightStates(b)
-				b.Highlighter.HighlightMatches(b, 0, b.End().Y)
-				screen.Redraw()
-			}()
+		var h *highlight.Highlighter
+		if syntaxFile != "" && !foundDef {
+			h = highlight.NewTreeSitterHighlighter(b.SyntaxDef)
+		} else {
+			h = highlight.NewHighlighter(b.SyntaxDef)
 		}
+		b.highlightMu.Lock()
+		b.Highlighter = h
+		generation := b.highlightGeneration
+		b.highlightMu.Unlock()
+		if b.Settings["syntax"].(bool) {
+			go func(lines *LineArray) {
+				b.highlightMu.Lock()
+				defer b.highlightMu.Unlock()
+				if b.Highlighter != h || b.highlightGeneration != generation {
+					return
+				}
+				h.HighlightBuffer(lines)
+				screen.Redraw()
+			}(b.LineArray)
+		}
+	} else {
+		b.ClearMatches()
 	}
 }
 
 // ClearMatches clears all of the syntax highlighting for the buffer
 func (b *Buffer) ClearMatches() {
+	b.highlightMu.Lock()
+	defer b.highlightMu.Unlock()
+	b.highlightGeneration++
+	b.Lock()
+	defer b.Unlock()
 	for i := range b.lines {
 		b.SetMatch(i, nil)
 		b.SetState(i, nil)

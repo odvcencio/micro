@@ -11,6 +11,7 @@ require (
 	github.com/micro-editor/tcell/v2 v2.0.13
 	github.com/micro-editor/terminal v0.0.0-20250324214352-e587e959c6b5
 	github.com/mitchellh/go-homedir v1.1.0
+	github.com/odvcencio/gotreesitter v1.0.0-rc.2
 	github.com/sergi/go-diff v1.1.0
 	github.com/stretchr/testify v1.4.0
 	github.com/yuin/gopher-lua v1.1.1
@@ -37,4 +38,4 @@ replace github.com/kballard/go-shellquote => github.com/micro-editor/go-shellquo
 
 replace layeh.com/gopher-luar v1.0.11 => github.com/layeh/gopher-luar v1.0.11
 
-go 1.19
+go 1.22.0

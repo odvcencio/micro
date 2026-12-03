@@ -67,15 +67,19 @@ type LineStates interface {
 
 // A Highlighter contains the information needed to highlight a string
 type Highlighter struct {
+	Def  *Def
+	tree *treeSitterHighlighter
+}
+
+// Each regex scan carries its own region so simultaneous scans cannot interfere.
+type regexHighlighter struct {
+	*Def
 	lastRegion *region
-	Def        *Def
 }
 
 // NewHighlighter returns a new highlighter from the given syntax definition
 func NewHighlighter(def *Def) *Highlighter {
-	h := new(Highlighter)
-	h.Def = def
-	return h
+	return &Highlighter{Def: def}
 }
 
 // LineMatch represents the syntax highlighting matches for one line. Each index where the coloring is changed is marked with that
@@ -110,7 +114,7 @@ func findAllIndex(regex *regexp.Regexp, str []byte) [][]int {
 	return matches
 }
 
-func (h *Highlighter) highlightRegion(highlights LineMatch, start int, canMatchEnd bool, lineNum int, line []byte, curRegion *region, statesOnly bool) LineMatch {
+func (h *regexHighlighter) highlightRegion(highlights LineMatch, start int, canMatchEnd bool, lineNum int, line []byte, curRegion *region, statesOnly bool) LineMatch {
 	lineLen := CharacterCount(line)
 	if start == 0 {
 		if !statesOnly {
@@ -202,7 +206,7 @@ func (h *Highlighter) highlightRegion(highlights LineMatch, start int, canMatchE
 	return highlights
 }
 
-func (h *Highlighter) highlightEmptyRegion(highlights LineMatch, start int, canMatchEnd bool, lineNum int, line []byte, statesOnly bool) LineMatch {
+func (h *regexHighlighter) highlightEmptyRegion(highlights LineMatch, start int, canMatchEnd bool, lineNum int, line []byte, statesOnly bool) LineMatch {
 	lineLen := CharacterCount(line)
 	if lineLen == 0 {
 		if canMatchEnd {
@@ -267,7 +271,13 @@ func (h *Highlighter) highlightEmptyRegion(highlights LineMatch, start int, canM
 // Use this function for simple syntax highlighting and use the other functions for
 // more advanced syntax highlighting. They are optimized for quick rehighlighting of the same
 // text with minor changes made
-func (h *Highlighter) HighlightString(input string) []LineMatch {
+func (hl *Highlighter) HighlightString(input string) []LineMatch {
+	if hl.tree != nil {
+		if matches, ok := hl.tree.highlightString(input); ok {
+			return matches
+		}
+	}
+	h := regexHighlighter{Def: hl.Def}
 	lines := strings.Split(input, "\n")
 	var lineMatches []LineMatch
 
@@ -286,7 +296,12 @@ func (h *Highlighter) HighlightString(input string) []LineMatch {
 }
 
 // HighlightStates correctly sets all states for the buffer
-func (h *Highlighter) HighlightStates(input LineStates) {
+func (hl *Highlighter) HighlightStates(input LineStates) {
+	if hl.tree != nil {
+		hl.highlightTree(input, 0, -1)
+		return
+	}
+	h := regexHighlighter{Def: hl.Def}
 	for i := 0; ; i++ {
 		input.Lock()
 		if i >= input.LinesNum() {
@@ -310,10 +325,17 @@ func (h *Highlighter) HighlightStates(input LineStates) {
 	}
 }
 
-// HighlightMatches sets the matches for each line from startline to endline
-// It sets all other matches in the buffer to nil to conserve memory
-// This assumes that all the states are set correctly
-func (h *Highlighter) HighlightMatches(input LineStates, startline, endline int) {
+// HighlightMatches sets the matches for the inclusive line range. The regex
+// backend assumes that states have already been computed.
+func (hl *Highlighter) HighlightMatches(input LineStates, startline, endline int) {
+	if startline > endline {
+		return
+	}
+	if hl.tree != nil {
+		hl.highlightTree(input, startline, endline)
+		return
+	}
+	h := regexHighlighter{Def: hl.Def}
 	for i := startline; i <= endline; i++ {
 		input.Lock()
 		if i >= input.LinesNum() {
@@ -336,10 +358,16 @@ func (h *Highlighter) HighlightMatches(input LineStates, startline, endline int)
 	}
 }
 
-// ReHighlightStates will scan down from `startline` and set the appropriate end of line state
-// for each line until it comes across a line whose state does not change
-// returns the number of the final line
-func (h *Highlighter) ReHighlightStates(input LineStates, startline int) int {
+// ReHighlightStates updates syntax after an edit and returns the last line to
+// highlight. Tree-sitter also publishes matches when it updates the tree.
+func (hl *Highlighter) ReHighlightStates(input LineStates, startline int) int {
+	if hl.tree != nil {
+		return hl.highlightTree(input, startline, startline)
+	}
+	return (regexHighlighter{Def: hl.Def}).reHighlightStates(input, startline)
+}
+
+func (h regexHighlighter) reHighlightStates(input LineStates, startline int) int {
 	// lines := input.LineData()
 
 	h.lastRegion = nil
@@ -377,11 +405,18 @@ func (h *Highlighter) ReHighlightStates(input LineStates, startline int) int {
 		}
 	}
 
+	input.Lock()
+	defer input.Unlock()
 	return input.LinesNum() - 1
 }
 
 // ReHighlightLine will rehighlight the state and match for a single line
-func (h *Highlighter) ReHighlightLine(input LineStates, lineN int) {
+func (hl *Highlighter) ReHighlightLine(input LineStates, lineN int) {
+	if hl.tree != nil {
+		hl.ReHighlight(input, lineN, lineN)
+		return
+	}
+	h := regexHighlighter{Def: hl.Def}
 	input.Lock()
 	defer input.Unlock()
 
@@ -403,4 +438,32 @@ func (h *Highlighter) ReHighlightLine(input LineStates, lineN int) {
 
 	input.SetMatch(lineN, match)
 	input.SetState(lineN, curState)
+}
+
+// HighlightBuffer computes the states and matches for an entire buffer.
+func (h *Highlighter) HighlightBuffer(input LineStates) {
+	if h.tree != nil {
+		h.highlightTree(input, 0, -1)
+		return
+	}
+	h.HighlightStates(input)
+	input.Lock()
+	last := input.LinesNum() - 1
+	input.Unlock()
+	h.HighlightMatches(input, 0, last)
+}
+
+// ReHighlight updates highlighting after an edit affecting the inclusive line range.
+func (h *Highlighter) ReHighlight(input LineStates, startline, endline int) {
+	if h.tree != nil {
+		h.highlightTree(input, startline, endline)
+		return
+	}
+	last := startline
+	for line := startline; line <= endline; line++ {
+		if n := h.ReHighlightStates(input, line); n > last {
+			last = n
+		}
+	}
+	h.HighlightMatches(input, startline, last)
 }

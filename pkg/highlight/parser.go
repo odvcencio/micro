@@ -14,7 +14,7 @@ type Group uint8
 
 // Groups contains all of the groups that are defined
 // You can access them in the map via their string name
-var Groups map[string]Group
+var Groups = make(map[string]Group)
 var numGroups Group
 
 // String returns the group name attached to the specific group
@@ -88,8 +88,13 @@ type region struct {
 	rules      *rules
 }
 
-func init() {
-	Groups = make(map[string]Group)
+func registerGroup(name string) Group {
+	if group, ok := Groups[name]; ok {
+		return group
+	}
+	numGroups++
+	Groups[name] = numGroups
+	return numGroups
 }
 
 // MakeHeader takes a header (.hdr file) file and parses the header
@@ -368,12 +373,7 @@ func parseRules(input []any, curRegion *region) (ru *rules, err error) {
 						return nil, err
 					}
 
-					groupStr := group.(string)
-					if _, ok := Groups[groupStr]; !ok {
-						numGroups++
-						Groups[groupStr] = numGroups
-					}
-					groupNum := Groups[groupStr]
+					groupNum := registerGroup(group.(string))
 					ru.patterns = append(ru.patterns, &pattern{groupNum, r})
 				}
 			case map[any]any:
@@ -404,12 +404,7 @@ func parseRegion(group string, regionInfo map[any]any, prevRegion *region) (r *r
 	}()
 
 	r = new(region)
-	if _, ok := Groups[group]; !ok {
-		numGroups++
-		Groups[group] = numGroups
-	}
-	groupNum := Groups[group]
-	r.group = groupNum
+	r.group = registerGroup(group)
 	r.parent = prevRegion
 
 	// start is mandatory
@@ -462,12 +457,7 @@ func parseRegion(group string, regionInfo map[any]any, prevRegion *region) (r *r
 			return nil, fmt.Errorf("Empty limit-group in %s", group)
 		}
 
-		if _, ok := Groups[groupStr]; !ok {
-			numGroups++
-			Groups[groupStr] = numGroups
-		}
-		groupNum := Groups[groupStr]
-		r.limitGroup = groupNum
+		r.limitGroup = registerGroup(groupStr)
 
 		if err != nil {
 			return nil, err
